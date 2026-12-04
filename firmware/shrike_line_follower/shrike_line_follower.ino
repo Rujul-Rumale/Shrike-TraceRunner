@@ -78,6 +78,8 @@ void setup() {
 
     if (sys_state != STATE_FAULT) {
         sys_state = STATE_ARMED;
+        motors.arm();
+        fpga.kickWatchdog();
         Serial.println("[BOOT] System ARMED. Ready for line following!");
         digitalWrite(PIN_MCU_LED, HIGH);
     }
@@ -104,16 +106,21 @@ void loop() {
 
         // Step B: Query the ForgeFPGA PID Control Engine via full-duplex SPI
         FpgaResponse resp;
-        bool comm_ok = fpga.exchangeControl(0x10, sensor_byte, base_speed, resp);
+        uint8_t fpga_cmd = motors.isArmed() ? 0x10 : 0x00;
+        bool comm_ok = fpga.exchangeControl(fpga_cmd, sensor_byte, base_speed, resp);
 
         // Step C: Safety Watchdog & Communication Verification
-        if (!comm_ok || !fpga.isResponsive(WATCHDOG_TIMEOUT_MS)) {
+        if (!fpga.isResponsive(WATCHDOG_TIMEOUT_MS)) {
             motors.emergencyStop();
             digitalWrite(PIN_MCU_LED, LOW);
             if (sys_state != STATE_FAULT) {
-                Serial.println("[SAFETY] WATCHDOG TRIP: FPGA communication loss! Emergency Stop activated.");
+                Serial.printf("[SAFETY] WATCHDOG TRIP: FPGA communication loss! (status=0x%02X L=%u R=%u err=%d)\n",
+                              resp.status, resp.pwm_left, resp.pwm_right, resp.line_error);
                 sys_state = STATE_FAULT;
             }
+            return;
+        }
+        if (!comm_ok) {
             return;
         }
 

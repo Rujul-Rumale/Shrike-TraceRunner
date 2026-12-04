@@ -20,6 +20,7 @@ struct FpgaResponse {
 
 class FpgaInterface {
 private:
+    SPIClass    _hspi;
     SPIClass*   _spi;
     SPISettings _spi_flash_settings;
     SPISettings _spi_comm_settings;
@@ -35,6 +36,7 @@ public:
     bool begin();
     bool configureFromProgmem(const uint8_t* bitstream_data, size_t bitstream_len);
     bool exchangeControl(uint8_t cmd, uint8_t sensor_byte, uint8_t base_speed, FpgaResponse& resp);
+    void kickWatchdog() { _last_valid_time_ms = millis(); }
 
     // Dynamic Parameter Configuration
     bool setKp(uint8_t kp);

@@ -1,10 +1,11 @@
 #include "fpga_interface.h"
 
 FpgaInterface::FpgaInterface() 
-    : _spi_flash_settings(2000000, MSBFIRST, SPI_MODE0),
-      _spi_comm_settings(2000000, MSBFIRST, SPI_MODE0)
+    : _hspi(HSPI),
+      _spi_flash_settings(1600000, MSBFIRST, SPI_MODE0),
+      _spi_comm_settings(500000, MSBFIRST, SPI_MODE0)
 {
-    _spi = &SPI;
+    _spi = &_hspi;
     _last_valid_time_ms = 0;
     _is_configured = false;
     _last_heartbeat = false;
@@ -25,7 +26,8 @@ bool FpgaInterface::begin() {
     digitalWrite(PIN_FPGA_EN, LOW);
     digitalWrite(PIN_FPGA_PWR, LOW);
 
-    _spi->begin(PIN_FPGA_SCK, PIN_FPGA_MISO, PIN_FPGA_MOSI, PIN_FPGA_SS);
+    // Use HSPI with explicit -1 SS so manual digitalWrite(PIN_FPGA_SS) controls CS cleanly
+    _spi->begin(PIN_FPGA_SCK, PIN_FPGA_MISO, PIN_FPGA_MOSI, -1);
     return true;
 }
 
@@ -41,9 +43,9 @@ bool FpgaInterface::configureFromProgmem(const uint8_t* bitstream_data, size_t b
     digitalWrite(PIN_FPGA_PWR, LOW);
     delay(100);
 
-    digitalWrite(PIN_FPGA_PWR, HIGH);
     digitalWrite(PIN_FPGA_EN, HIGH);
-    delay(100);
+    digitalWrite(PIN_FPGA_PWR, HIGH);
+    delay(600);  // Match ShrikeFlash 100ms + 500ms power-on stabilization before bitstream
 
     Serial.println("[FPGA] Streaming 46,408 bytes of PID bitstream into SRAM...");
     digitalWrite(PIN_FPGA_SS, HIGH);
@@ -53,9 +55,12 @@ bool FpgaInterface::configureFromProgmem(const uint8_t* bitstream_data, size_t b
     _spi->beginTransaction(_spi_flash_settings);
     uint32_t t0 = millis();
 
-    for (size_t i = 0; i < bitstream_len; i++) {
-        uint8_t byte_val = pgm_read_byte(&bitstream_data[i]);
-        _spi->transfer(byte_val);
+    // Transfer in chunks using buffer copy from PROGMEM (matches ShrikeFlash behavior)
+    uint8_t chunk[256];
+    for (size_t offset = 0; offset < bitstream_len; offset += sizeof(chunk)) {
+        size_t len = min(sizeof(chunk), bitstream_len - offset);
+        memcpy_P(chunk, bitstream_data + offset, len);
+        _spi->transfer(chunk, len);
     }
 
     _spi->endTransaction();
@@ -63,7 +68,7 @@ bool FpgaInterface::configureFromProgmem(const uint8_t* bitstream_data, size_t b
 
     // Pull SS HIGH to transition ForgeFPGA into User Logic mode
     digitalWrite(PIN_FPGA_SS, HIGH);
-    delay(50);
+    delay(100);
 
     Serial.printf("[FPGA] Programming complete in %u ms. Active in USER LOGIC mode!\n", elapsed);
     _is_configured = true;

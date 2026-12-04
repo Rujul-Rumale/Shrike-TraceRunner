@@ -67,7 +67,7 @@
 // ============================================================================
 // Set to 1 if sensor outputs HIGH on black line (reflectance drops);
 // Set to 0 if sensor outputs LOW on black line (active-low comparator).
-#define SENSOR_ACTIVE_POLARITY_HIGH 1
+#define SENSOR_ACTIVE_POLARITY_HIGH 0
 
 // ============================================================================
 // 5. SAFETY & FAULT THRESHOLDS

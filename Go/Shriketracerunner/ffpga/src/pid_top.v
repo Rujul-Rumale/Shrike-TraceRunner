@@ -343,22 +343,79 @@
     end
 
     // -------------------------------------------------------------
-    // PIPELINE STAGE 2: Multipliers, PID Sum, Differential Mixer
+    // PIPELINE STAGE 2A: Multipliers (Registered for >60 MHz Timing)
     // -------------------------------------------------------------
-    wire signed [10:0] p_term = pipe1_err * $signed({1'b0, kp_reg});
-    wire signed [11:0] d_term = pipe1_delta_e * $signed({1'b0, kd_reg});
-    wire signed [11:0] i_term = (pipe1_i_acc * $signed({1'b0, ki_reg})) >>> 2;
+    reg signed [10:0] r_p_term = 11'sd0;
+    reg signed [11:0] r_d_term = 12'sd0;
+    reg signed [11:0] r_i_term = 12'sd0;
+    reg signed [3:0]  pipe2_err = 4'sd0;
+    reg               pipe2_lost = 1'b1;
+    reg [7:0]         pipe2_speed = 8'd0;
+    reg               pipe2_valid = 1'b0;
 
-    wire signed [11:0] pid_total  = p_term + d_term + i_term;
+    wire signed [11:0] w_i_prod = pipe1_i_acc * $signed({1'b0, ki_reg});
+
+    always @(posedge clk or negedge internal_rst_n) begin
+        if (!internal_rst_n) begin
+            r_p_term    <= 11'sd0;
+            r_d_term    <= 12'sd0;
+            r_i_term    <= 12'sd0;
+            pipe2_err   <= 4'sd0;
+            pipe2_lost  <= 1'b1;
+            pipe2_speed <= 8'd0;
+            pipe2_valid <= 1'b0;
+        end else if (pipe_valid) begin
+            r_p_term    <= pipe1_err * $signed({1'b0, kp_reg});
+            r_d_term    <= pipe1_delta_e * $signed({1'b0, kd_reg});
+            r_i_term    <= w_i_prod >>> 2;
+            pipe2_err   <= pipe1_err;
+            pipe2_lost  <= pipe1_lost;
+            pipe2_speed <= pipe1_speed;
+            pipe2_valid <= 1'b1;
+        end else begin
+            pipe2_valid <= 1'b0;
+        end
+    end
+
+    // -------------------------------------------------------------
+    // PIPELINE STAGE 2B: PID Sum & Steering Clamp
+    // -------------------------------------------------------------
+    wire signed [11:0] pid_total  = r_p_term + r_d_term + r_i_term;
     wire signed [7:0]  pid_scaled = pid_total[11:4];
 
-    // Clamped steer [-100..+100]
-    wire signed [7:0] steer_clamped = (pid_scaled > 8'sd100) ? 8'sd100 :
-                                      (pid_scaled < -8'sd100) ? -8'sd100 : pid_scaled;
+    reg signed [7:0]  r_steer     = 8'sd0;
+    reg               r_steer_sat = 1'b0;
+    reg signed [3:0]  pipe3_err   = 4'sd0;
+    reg               pipe3_lost  = 1'b1;
+    reg [7:0]         pipe3_speed = 8'd0;
+    reg               pipe3_valid = 1'b0;
 
-    // Differential mixer intermediate duties (0..255)
-    wire signed [8:0] mix_l = $signed({1'b0, pipe1_speed}) - steer_clamped;
-    wire signed [8:0] mix_r = $signed({1'b0, pipe1_speed}) + steer_clamped;
+    always @(posedge clk or negedge internal_rst_n) begin
+        if (!internal_rst_n) begin
+            r_steer     <= 8'sd0;
+            r_steer_sat <= 1'b0;
+            pipe3_err   <= 4'sd0;
+            pipe3_lost  <= 1'b1;
+            pipe3_speed <= 8'd0;
+            pipe3_valid <= 1'b0;
+        end else if (pipe2_valid) begin
+            r_steer     <= (pid_scaled > 8'sd100) ? 8'sd100 :
+                           (pid_scaled < -8'sd100) ? -8'sd100 : pid_scaled;
+            r_steer_sat <= (pid_scaled > 8'sd100) || (pid_scaled < -8'sd100);
+            pipe3_err   <= pipe2_err;
+            pipe3_lost  <= pipe2_lost;
+            pipe3_speed <= pipe2_speed;
+            pipe3_valid <= 1'b1;
+        end else begin
+            pipe3_valid <= 1'b0;
+        end
+    end
+
+    // -------------------------------------------------------------
+    // PIPELINE STAGE 2C: Differential Mixer & Pulse Calculation
+    // -------------------------------------------------------------
+    wire signed [8:0] mix_l = $signed({1'b0, pipe3_speed}) - r_steer;
+    wire signed [8:0] mix_r = $signed({1'b0, pipe3_speed}) + r_steer;
 
     wire [7:0] duty_l_raw = (mix_l < 9'sd0) ? 8'd0 : (mix_l > 9'sd255) ? 8'd255 : mix_l[7:0];
     wire [7:0] duty_r_raw = (mix_r < 9'sd0) ? 8'd0 : (mix_r > 9'sd255) ? 8'd255 : mix_r[7:0];
@@ -389,10 +446,10 @@
             telem_pwml     <= 8'd0;
             telem_pwmr     <= 8'd0;
             telem_status[1] <= 1'b0;
-        end else if (pipe_valid) begin
-            steer_sat <= (pid_scaled > 8'sd100) || (pid_scaled < -8'sd100);
+        end else if (pipe3_valid) begin
+            steer_sat <= r_steer_sat;
 
-            if (pipe1_speed == 8'd0) begin
+            if (pipe3_speed == 8'd0) begin
                 // Silence mode: 0 us pulse width (0V DC)
                 target_pulse_l <= 12'd0;
                 target_pulse_r <= 12'd0;
@@ -400,7 +457,7 @@
                 active_duty_r  <= 8'd0;
                 telem_pwml     <= 8'd0;
                 telem_pwmr     <= 8'd0;
-            end else if (pipe1_lost) begin
+            end else if (pipe3_lost) begin
                 // Pivot recovery toward last known line direction
                 if (last_dir) begin
                     // Spin turn Right: Left drives forward, Right stopped
@@ -433,9 +490,9 @@
             end
 
             // Update Telemetry packet registers
-            telem_status <= {hb_led, pipe1_lost, (i_acc == 7'sd63 || i_acc == -7'sd63),
-                             steer_sat, parity_err, last_dir, is_armed, 1'b1};
-            telem_err    <= {{4{pipe1_err[3]}}, pipe1_err};
+            telem_status <= {hb_led, pipe3_lost, (i_acc == 7'sd63 || i_acc == -7'sd63),
+                             r_steer_sat, parity_err, last_dir, is_armed, 1'b1};
+            telem_err    <= {{4{pipe3_err[3]}}, pipe3_err};
         end
     end
 
@@ -471,9 +528,21 @@
         end
     end
 
-    // Continuous Servo Pulse Outputs with Zero-Creep Silence
-    assign pwm_left_out  = is_armed && (target_pulse_l > 12'd0) && (frame_cnt < {3'b000, target_pulse_l});
-    assign pwm_right_out = is_armed && (target_pulse_r > 12'd0) && (frame_cnt < {3'b000, target_pulse_r});
+    // Registered Glitch-Free Servo Pulse Outputs with Zero-Creep Silence
+    reg r_pwm_left_out  = 1'b0;
+    reg r_pwm_right_out = 1'b0;
+    always @(posedge clk or negedge internal_rst_n) begin
+        if (!internal_rst_n) begin
+            r_pwm_left_out  <= 1'b0;
+            r_pwm_right_out <= 1'b0;
+        end else begin
+            r_pwm_left_out  <= is_armed && (target_pulse_l > 12'd0) && (frame_cnt < {3'b000, target_pulse_l});
+            r_pwm_right_out <= is_armed && (target_pulse_r > 12'd0) && (frame_cnt < {3'b000, target_pulse_r});
+        end
+    end
+
+    assign pwm_left_out  = r_pwm_left_out;
+    assign pwm_right_out = r_pwm_right_out;
     assign motor_en_out  = is_armed && !wd_timeout;
     assign led           = hb_led;
 
