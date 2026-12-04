@@ -67,7 +67,7 @@
 // ============================================================================
 // Set to 1 if sensor outputs HIGH on black line (reflectance drops);
 // Set to 0 if sensor outputs LOW on black line (active-low comparator).
-#define SENSOR_ACTIVE_POLARITY_HIGH 1
+#define SENSOR_ACTIVE_POLARITY_HIGH 0
 
 // ============================================================================
 // 5. SAFETY & FAULT THRESHOLDS
@@ -75,5 +75,13 @@
 #define WATCHDOG_TIMEOUT_MS    30       // E-Stop if FPGA fails to respond in 30ms
 #define LINE_LOSS_TIMEOUT_MS   800      // E-Stop if line is missing for > 800ms
 #define TELEMETRY_BAUD_RATE    115200
+
+// ============================================================================
+// 6. WI-FI & WEB TUNING INTERFACE
+// ============================================================================
+#define WIFI_AP_SSID           "Shrike-TraceRunner"
+#define WIFI_AP_PASSWORD       ""        // Open Access Point for track tuning
+#define WIFI_AP_CHANNEL        1
+#define WEB_SERVER_PORT        80
 
 #endif // CONFIG_H

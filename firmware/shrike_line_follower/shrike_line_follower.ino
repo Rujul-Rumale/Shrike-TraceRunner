@@ -21,6 +21,7 @@
 #include "motors.h"
 #include "fpga_interface.h"
 #include "telemetry.h"
+#include "web_server_handler.h"
 
 // System state machine
 enum SystemState {
@@ -33,10 +34,11 @@ enum SystemState {
 };
 
 // Global subsystems
-SensorArray   sensors(SENSOR_ACTIVE_POLARITY_HIGH);
-MotorDriver   motors;
-FpgaInterface fpga;
-Telemetry     telemetry;
+SensorArray      sensors(SENSOR_ACTIVE_POLARITY_HIGH);
+MotorDriver      motors;
+FpgaInterface    fpga;
+Telemetry        telemetry;
+WebServerHandler webServer;
 
 // Global control variables
 SystemState   sys_state       = STATE_BOOT;
@@ -55,6 +57,7 @@ void setup() {
     sensors.begin();
     motors.begin();
     fpga.begin();
+    webServer.begin(&fpga, &motors, &sensors, &base_speed, &last_fpga_resp);
 
     Serial.println("[BOOT] Starting Vicharak Shrike-Fi System Initialization...");
     sys_state = STATE_INIT_FPGA;
@@ -75,6 +78,8 @@ void setup() {
 
     if (sys_state != STATE_FAULT) {
         sys_state = STATE_ARMED;
+        motors.arm();
+        fpga.kickWatchdog();
         Serial.println("[BOOT] System ARMED. Ready for line following!");
         digitalWrite(PIN_MCU_LED, HIGH);
     }
@@ -88,6 +93,7 @@ void loop() {
     // 1. Process Serial Commands & Diagnostics (Non-Blocking)
     // -------------------------------------------------------------------------
     telemetry.handleSerialCommands(fpga, motors, sensors, base_speed);
+    webServer.handleClient();
 
     // -------------------------------------------------------------------------
     // 2. Deterministic 1.0 kHz Control Loop (Every 1000 microseconds)
@@ -100,16 +106,21 @@ void loop() {
 
         // Step B: Query the ForgeFPGA PID Control Engine via full-duplex SPI
         FpgaResponse resp;
-        bool comm_ok = fpga.exchangeControl(0x10, sensor_byte, base_speed, resp);
+        uint8_t fpga_cmd = motors.isArmed() ? 0x10 : 0x00;
+        bool comm_ok = fpga.exchangeControl(fpga_cmd, sensor_byte, base_speed, resp);
 
         // Step C: Safety Watchdog & Communication Verification
-        if (!comm_ok || !fpga.isResponsive(WATCHDOG_TIMEOUT_MS)) {
+        if (!fpga.isResponsive(WATCHDOG_TIMEOUT_MS)) {
             motors.emergencyStop();
             digitalWrite(PIN_MCU_LED, LOW);
             if (sys_state != STATE_FAULT) {
-                Serial.println("[SAFETY] WATCHDOG TRIP: FPGA communication loss! Emergency Stop activated.");
+                Serial.printf("[SAFETY] WATCHDOG TRIP: FPGA communication loss! (status=0x%02X L=%u R=%u err=%d)\n",
+                              resp.status, resp.pwm_left, resp.pwm_right, resp.line_error);
                 sys_state = STATE_FAULT;
             }
+            return;
+        }
+        if (!comm_ok) {
             return;
         }
 
